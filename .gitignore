@@ -1,0 +1,36 @@
+# --- Privacy Firewall: block real session exports & local scratch ---
+dead-thread-corpus.jsonl
+*dead-thread*
+*.jsonl
+*.jsonl.reset.*
+*.jsonl.deleted.*
+conversations.json
+drift-report*.json
+live-check.json
+handoff.state.json
+HANDOFF.md
+constraints.json
+scratch/
+private/
+exports/
+synthetic/
+
+# --- Python & Test Artifacts ---
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# --- OS / Editor / Pre-Release Noise ---
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp
+.p-rc1

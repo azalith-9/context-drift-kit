@@ -1,0 +1,133 @@
+name: Context Drift Kit CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  privacy-and-hygiene:
+    name: Privacy firewall & stdlib guardrails
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Block tracked session exports and scratch artifacts
+        run: |
+          set -euo pipefail
+          forbidden=$(git ls-files \
+            '*.jsonl' \
+            '*.jsonl.reset.*' \
+            '*.jsonl.deleted.*' \
+            'conversations.json' \
+            '*dead-thread*' \
+            'HANDOFF.md' \
+            'drift-report*.json' \
+            'live-check.json' \
+            'handoff.state.json' \
+            'constraints.json')
+          if [ -n "$forbidden" ]; then
+            echo "ERROR: Forbidden export or scratch file(s) tracked in git:"
+            echo "$forbidden"
+            exit 1
+          fi
+          echo "TRACKED_FILES_CLEAN"
+
+      - name: Privacy grep across tracked files
+        run: |
+          set -euo pipefail
+          # 1. Never allow real private corpus names or session IDs anywhere
+          if git grep -n -iE '(dead-thread-corpus|7e1cf2f1|profiles/inanna)' -- \
+            . ':!.gitignore' ':!.github/workflows/ci.yaml'; then
+            echo "ERROR: Private corpus or workspace identifier found in tracked files."
+            exit 1
+          fi
+
+          # 2. Never allow local filesystem paths in runtime scripts or docs
+          if git grep -n -iE '(/home/|/Users/|C:\\Users\\)' -- \
+            . ':!.gitignore' ':!.github/workflows/ci.yaml' ':!tests/'; then
+            echo "ERROR: Local filesystem path found outside synthetic test fixtures."
+            exit 1
+          fi
+          echo "PRIVACY_GREP_CLEAN"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Enforce stdlib-only and zero-network imports on runtime scripts
+        run: |
+          python3 - <<'PY'
+          import ast
+          import pathlib
+          import sys
+
+          stdlib = sys.stdlib_module_names
+          network_mods = {"urllib", "http", "socket", "ssl", "ftplib", "smtplib", "xmlrpc"}
+          runtime_scripts = [
+              "drift_detector.py",
+              "drift_watcher.py",
+              "handoff_builder.py",
+              "adapters.py",
+              "sanitize_export.py",
+              "generate_synthetic_corpus.py",
+          ]
+
+          for name in runtime_scripts:
+              path = pathlib.Path(name)
+              if not path.is_file():
+                  raise SystemExit(f"Missing required runtime script: {name}")
+              tree = ast.parse(path.read_text(encoding="utf-8"), filename=name)
+              for node in ast.walk(tree):
+                  mods = []
+                  if isinstance(node, ast.Import):
+                      mods = [alias.name.split(".")[0] for alias in node.names]
+                  elif isinstance(node, ast.ImportFrom) and node.module:
+                      mods = [node.module.split(".")[0]]
+                  for mod in mods:
+                      if mod not in stdlib:
+                          raise SystemExit(f"{name}: non-stdlib import detected: {mod!r}")
+                      if mod in network_mods:
+                          raise SystemExit(f"{name}: disallowed network import detected: {mod!r}")
+
+          print("STDLIB_AND_NO_NETWORK_OK")
+          PY
+
+  test:
+    name: Pytest suite (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12", "3.14"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install pytest
+        run: python -m pip install --upgrade pip pytest
+
+      - name: Run full regression suite from repo root (52 tests)
+        env:
+          DRIFT_TOOLS_DIR: ${{ github.workspace }}
+        run: pytest -v tests/
+
+      - name: Verify location independence from /tmp
+        env:
+          DRIFT_TOOLS_DIR: ${{ github.workspace }}
+        run: |
+          cd /tmp
+          pytest -v "${{ github.workspace }}/tests/"
